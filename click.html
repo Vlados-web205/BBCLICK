@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Бульба-кликер — готовая HTML-версия</title>
+<style>
+  :root{
+    --bg-day:#8fd3a7;
+    --bg-night:#2b3a4a;
+    --panel:#1f7a3b;
+    --accent:#f2c94c;
+    --muted:#6b7280;
+    --white:#ffffff;
+  }
+  *{box-sizing:border-box;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, Arial;}
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg-day),#fff7b2);}
+  .wrap{max-width:420px;margin:0 auto;height:100vh;display:flex;flex-direction:column;border-left:12px solid rgba(0,0,0,0.03);border-right:12px solid rgba(0,0,0,0.03)}
+  /* top */
+  .top{display:flex;justify-content:space-between;align-items:center;padding:12px;background:var(--panel);color:var(--white)}
+  .score{font-size:24px;font-weight:800}
+  .small{font-size:12px;opacity:0.95}
+  /* center */
+  .center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;position:relative;padding:14px;overflow:hidden}
+  .big-potato{width:170px;height:170px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:64px;cursor:pointer;
+      background:linear-gradient(180deg,#ffd97a,#f0b24a);box-shadow:0 14px 40px rgba(0,0,0,0.18);user-select:none}
+  .hint{margin-top:10px;color:#374151;font-size:13px}
+  .floating{position:absolute;left:50%;transform:translateX(-50%);top:16%}
+  .floating .item{font-weight:800;margin:4px 0;animation:floatUp 1s forwards}
+  @keyframes floatUp{from{transform:translateY(0);opacity:1}to{transform:translateY(-80px);opacity:0}}
+  /* events */
+  .events-layer{position:absolute;inset:0;pointer-events:none}
+  .event{position:absolute;pointer-events:auto;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.92);box-shadow:0 8px 20px rgba(0,0,0,0.12);cursor:pointer}
+  /* tabs */
+  .tabs{display:flex;background:#166534;color:white}
+  .tab{flex:1;padding:12px;text-align:center;cursor:pointer}
+  .tab.active{background:#14532d}
+  .panel{background:white;padding:12px;height:180px;overflow:auto}
+  .row{display:flex;justify-content:space-between;align-items:center;padding:8px;border-bottom:1px solid #efefef}
+  .btn{background:var(--accent);padding:8px 12px;border-radius:8px;cursor:pointer;border:none}
+  .small-muted{font-size:12px;color:var(--muted)}
+  .footer{padding:8px;text-align:center;font-size:12px;color:#374151}
+  /* day/night tint */
+  .sky-day{position:absolute;inset:0;pointer-events:none;mix-blend-mode:multiply;opacity:0.06}
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <div class="top">
+    <div>
+      <div class="score" id="score">🥔 0</div>
+      <div class="small" id="coins">coins: 0</div>
+    </div>
+    <div style="text-align:right">
+      <div class="small" id="energy">⚡ 50/50</div>
+      <div class="small" id="mult">×1</div>
+    </div>
+  </div>
+
+  <div class="center">
+    <div class="big-potato" id="bigpot" title="Клик!">🥔</div>
+    <div class="hint">Кликай на картошку — энергия ограничена. Активные бустеры: <span id="boostCount">0</span></div>
+
+    <div class="floating" id="floating"></div>
+    <div class="events-layer" id="eventsLayer"></div>
+    <div class="sky-day" id="sky"></div>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <div class="tab active" data-tab="upgrades">🛠 Апгрейды</div>
+    <div class="tab" data-tab="boosters">🎁 Бустеры</div>
+    <div class="tab" data-tab="shop">🛒 Магазин</div>
+    <div class="tab" data-tab="prestige">⭐ Престиж</div>
+    <div class="tab" data-tab="gifts">📦 Подарки</div>
+  </div>
+
+  <div class="panel" id="panel"></div>
+  <div class="footer">Сохранение в localStorage • Нажми «Новый урожай» для престижа</div>
+</div>
+
+<script>
+/* ========= Bulba Clicker — Single-file HTML + WebAudio sounds ========= */
+/* state */
+const S = {
+  potatoes: 0,
+  coins: 0,
+  energy: 50,
+  ENERGY_MAX: 50,
+  clickValue: 1,
+  autoPerSec: 0,
+  upgrades: {
+    shovel: { level: 0, basePrice: 10 },
+    granny: { level: 0, basePrice: 50 },
+    tractor: { level: 0, basePrice: 200 }
+  },
+  boosters: [], // {id, mult, expires, name}
+  events: [],   // {id, type, expires}
+  prestigeSeeds: 0,
+  prestigeLevel: 0
+};
+
+/* elements */
+const elScore = id('score'), elCoins = id('coins'), elEnergy = id('energy'),
+      elMult = id('mult'), elBig = id('bigpot'), elFloating = id('floating'),
+      panel = id('panel'), eventsLayer = id('eventsLayer'), elBoostCount = id('boostCount'),
+      tabs = Array.from(document.querySelectorAll('.tab')), sky = id('sky');
+
+/* utilities */
+function id(x){ return document.getElementById(x); }
+function save(){ try{ localStorage.setItem('bulba_save_v2', JSON.stringify(S)); }catch(e){} }
+function load(){ try{ const r=localStorage.getItem('bulba_save_v2'); if(r){ const s=JSON.parse(r); Object.assign(S, s); } }catch(e){} }
+
+/* WebAudio: simple FX generator (sine/snaps) */
+const AudioCtx = window.AudioContext || window.webkitAudioContext;
+const audioCtx = new AudioCtx();
+function playTone(freq=440, dur=0.12, type='sine', vol=0.6, glide=false){
+  const o = audioCtx.createOscillator();
+  o.type = type;
+  o.frequency.value = freq;
+  const g = audioCtx.createGain();
+  g.gain.value = 0;
+  o.connect(g); g.connect(audioCtx.destination);
+  const now = audioCtx.currentTime;
+  g.gain.setValueAtTime(0, now);
+  g.gain.linearRampToValueAtTime(vol, now + 0.01);
+  if(glide) o.frequency.linearRampToValueAtTime(freq*0.8, now + dur);
+  g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+  o.start(now); o.stop(now + dur + 0.02);
+}
+function playClick(){ playTone(950,0.06,'sine',0.45); }
+function playGolden(){ playTone(1400,0.26,'sine',0.4); playTone(1100,0.15,'triangle',0.35,true); }
+function playEvent(){ playTone(300,0.15,'sine',0.55); }
+function playPrestige(){ playTone(600,0.45,'sine',0.5); playTone(900,0.22,'triangle',0.35,true); }
+function playSell(){ playTone(420,0.12,'sine',0.45); }
+
+/* load save */
+load();
+
+/* UI render */
+function fmt(n){ return Math.floor(n).toLocaleString('ru-RU'); }
+function render(){
+  elScore.textContent = '🥔 ' + fmt(S.potatoes);
+  elCoins.textContent = 'coins: ' + Math.floor(S.coins);
+  elEnergy.textContent = '⚡ ' + Math.floor(S.energy) + '/' + S.ENERGY_MAX;
+  elMult.textContent = '×' + activeMultiplier().toFixed(1);
+  elBoostCount.textContent = S.boosters.length;
+  renderPanel();
+  renderEvents();
+  // simple day-night tint by prestigeLevel (just for visual)
+  const t = (Date.now() / 1000 / 8) % 1; // slow cycle
+  const opacity = 0.06 + 0.04 * Math.sin(t * Math.PI * 2);
+  sky.style.background = 'linear-gradient(180deg, rgba(0,0,0,'+ (0.02 + (1-S.prestigeLevel*0.002)) * (1-opacity) +'), transparent)';
+}
+
+/* floating text */
+function spawnFloating(text){
+  const d = document.createElement('div'); d.className='item'; d.textContent = text;
+  const wrap = document.createElement('div'); wrap.appendChild(d);
+  elFloating.appendChild(wrap);
+  setTimeout(()=> { if(wrap.parentNode) wrap.parentNode.removeChild(wrap); }, 1000);
+}
+
+/* click main potato */
+elBig.addEventListener('click', async ()=>{
+  // unlock audio context on iOS/Chrome after user gesture
+  if(audioCtx.state === 'suspended') { try{ await audioCtx.resume(); }catch(e){} }
+  if(S.energy <= 0){ spawnFloating('Пора отдохнуть'); return; }
+  let gain = S.clickValue;
+  const mult = activeMultiplier();
+  gain = Math.floor(gain * mult * (1 + S.prestigeLevel * 0.01));
+  S.potatoes += gain;
+  S.energy -= 1;
+  playClick();
+  spawnFloating('+'+gain);
+  render(); save();
+});
+
+/* multiplier from boosters */
+function activeMultiplier(){
+  return S.boosters.reduce((m,b)=>m * (b.mult || 1), 1);
+}
+
+/* autos */
+setInterval(()=>{
+  const delta = S.autoPerSec * (1 + S.prestigeLevel * 0.02);
+  if(delta > 0){ S.potatoes += delta; render(); }
+}, 1000);
+
+/* energy regen */
+setInterval(()=>{ if(S.energy < S.ENERGY_MAX){ S.energy += 1; render(); } }, 3000);
+
+/* events spawn */
+let evId = 1;
+function spawnEvent(type){
+  const id = evId++;
+  const now = Date.now();
+  let ttl = 8000;
+  if(type==='competitor') ttl=12000;
+  if(type==='special') ttl=10000;
+  if(type==='meteor') ttl=6000;
+  S.events.push({id,type,expires: now + ttl});
+  render();
+  setTimeout(()=>{ S.events = S.events.filter(e=>e.id!==id); render(); }, ttl+50);
+}
+setInterval(()=>{
+  const r = Math.random();
+  if(r < 0.02) spawnEvent('golden');
+  else if(r < 0.035) spawnEvent('competitor');
+  else if(r < 0.05) spawnEvent('chicken');
+  else if(r < 0.055) spawnEvent('meteor');
+  else if(r < 0.08) spawnEvent('special');
+}, 1000);
+
+/* render events */
+function renderEvents(){
+  eventsLayer.innerHTML = '';
+  S.events.forEach((ev,i)=>{
+    const d = document.createElement('div'); d.className='event';
+    d.style.left = (10 + (i*18)%70) + '%';
+    d.style.top = (10 + (i*12)%50) + '%';
+    let label = '';
+    if(ev.type==='golden') label = '🥇 Золотая картошка!';
+    if(ev.type==='competitor') label = '👨‍🌾 Конкурент — кликни!';
+    if(ev.type==='chicken') label = '🐔 Редкая курица';
+    if(ev.type==='meteor') label = '☄️ Метеоритный дождь';
+    if(ev.type==='special') label = '🌾 Белорусский спецурожай';
+    d.textContent = label;
+    d.addEventListener('click', ()=> handleEventClick(ev));
+    eventsLayer.appendChild(d);
+  });
+}
+
+/* event clicks */
+function handleEventClick(ev){
+  if(ev.type === 'golden'){
+    const bonus = Math.floor(100 * (1 + S.prestigeLevel * 0.1));
+    S.potatoes += bonus;
+    playGolden();
+    spawnFloating('+'+bonus+'✨');
+  } else if(ev.type === 'competitor'){
+    const stolen = Math.floor(S.potatoes * 0.1);
+    S.potatoes = Math.max(0, S.potatoes - stolen);
+    playEvent();
+    spawnFloating('-'+stolen);
+  } else if(ev.type === 'chicken'){
+    spawnFloating('Сапог 😅');
+    playEvent();
+  } else if(ev.type === 'meteor'){
+    addBooster({id:'meteor_'+ev.id, mult:10, duration:15000, name:'Метеоритный дождь ×10'});
+    spawnFloating('×10 15с');
+    playGolden();
+  } else if(ev.type === 'special'){
+    addBooster({id:'spec_'+ev.id, mult:2, duration:20000, name:'Белорусский спецурожай ×2'});
+    spawnFloating('×2 20с');
+    playGolden();
+  }
+  S.events = S.events.filter(e=>e.id !== ev.id);
+  render(); save();
+}
+
+/* boosters */
+function addBooster(b){
+  b.expires = Date.now() + b.duration;
+  S.boosters.push(b);
+  render();
+  setTimeout(()=>{ S.boosters = S.boosters.filter(x=>x.id !== b.id); render(); }, b.duration + 50);
+}
+
+/* price formula */
+function priceFor(key){
+  const u = S.upgrades[key];
+  return Math.ceil(u.basePrice * Math.pow(1.35, u.level));
+}
+
+/* buy upgrade */
+function buyUpgrade(key){
+  const p = priceFor(key);
+  if(S.potatoes < p){ alert('Недостаточно бульб'); return; }
+  S.potatoes -= p;
+  S.upgrades[key].level += 1;
+  if(key === 'shovel') S.clickValue += 1;
+  if(key === 'granny') S.autoPerSec += 1;
+  if(key === 'tractor') S.autoPerSec += 5;
+  render(); save();
+}
+
+/* shop */
+function sellPotatoes(amount){
+  const a = Math.min(amount, S.potatoes);
+  if(a <= 0) return;
+  const earned = Math.floor(a / 10);
+  S.potatoes -= a;
+  S.coins += earned;
+  playSell();
+  spawnFloating('+' + earned + ' coins');
+  render(); save();
+}
+
+/* prestige */
+function doPrestige(){
+  const seeds = Math.floor(Math.sqrt(S.potatoes) / 5);
+  if(seeds <= 0){ alert('Слишком мало бульб для престижа'); return; }
+  S.prestigeSeeds += seeds;
+  S.prestigeLevel += 1;
+  // reset
+  S.potatoes = 0; S.coins = 0; S.energy = S.ENERGY_MAX;
+  S.clickValue = 1; S.autoPerSec = 0;
+  S.upgrades = { shovel:{level:0,basePrice:10}, granny:{level:0,basePrice:50}, tractor:{level:0,basePrice:200} };
+  playPrestige();
+  render(); save();
+}
+
+/* render panel content for active tab */
+function renderPanel(){
+  const active = document.querySelector('.tab.active').dataset.tab;
+  panel.innerHTML = '';
+  if(active === 'upgrades'){
+    const rows = [
+      {name:'Лопата', desc:`+1 картошка за клик (уровень ${S.upgrades.shovel.level})`, key:'shovel'},
+      {name:'Бабушка', desc:`+1/сек (уровень ${S.upgrades.granny.level})`, key:'granny'},
+      {name:'Трактор', desc:`+5/сек (уровень ${S.upgrades.tractor.level})`, key:'tractor'}
+    ];
+    rows.forEach(r=>{
+      const row = document.createElement('div'); row.className='row';
+      const left = document.createElement('div'); left.innerHTML = '<div style="font-weight:700">'+r.name+'</div><div class="small-muted">'+r.desc+'</div>';
+      const right = document.createElement('div');
+      const price = priceFor(r.key);
+      const btn = document.createElement('button'); btn.className='btn'; btn.textContent='Купить '+price+'🥔';
+      btn.onclick = ()=> buyUpgrade(r.key);
+      right.appendChild(btn);
+      row.appendChild(left); row.appendChild(right);
+      panel.appendChild(row);
+    });
+  } else if(active === 'boosters'){
+    const dev = document.createElement('div'); dev.className='row';
+    dev.innerHTML = '<div>Мгновенный урожай (dev)</div><div><button class="btn">+100</button></div>';
+    dev.querySelector('button').onclick = ()=> { S.potatoes += 100; spawnFloating('+100'); render(); save(); };
+    panel.appendChild(dev);
+    const t = document.createElement('div'); t.className='small-muted'; t.style.marginTop='8px'; t.textContent='Активные бустеры:';
+    panel.appendChild(t);
+    S.boosters.forEach(b=>{
+      const r = document.createElement('div'); r.className='row';
+      const remaining = Math.max(0, Math.ceil((b.expires - Date.now())/1000));
+      r.innerHTML = '<div>'+b.name+'</div><div class="small-muted">'+remaining+'с</div>';
+      panel.appendChild(r);
+    });
+  } else if(active === 'shop'){
+    const sellRow = document.createElement('div'); sellRow.className='row';
+    sellRow.innerHTML = '<div>Продать 10 бульб → 1 coin</div><div><button class="btn">Продать</button></div>';
+    sellRow.querySelector('button').onclick = ()=> sellPotatoes(10);
+    panel.appendChild(sellRow);
+    const buyRow = document.createElement('div'); buyRow.className='row';
+    buyRow.innerHTML = '<div>Купить декоративный сапог (5 coins)</div><div><button class="btn">Купить</button></div>';
+    buyRow.querySelector('button').onclick = ()=> { if(S.coins >= 5){ S.coins -= 5; alert('Куплено: сапог-пасхалка!'); save(); render(); } else alert('Недостаточно coins'); };
+    panel.appendChild(buyRow);
+  } else if(active === 'prestige'){
+    const info = document.createElement('div'); info.className='row';
+    info.innerHTML = '<div>Семена престижа: <strong>'+S.prestigeSeeds+'</strong><div class="small-muted">Уровень: '+S.prestigeLevel+'</div></div><div><button class="btn">Новый урожай</button></div>';
+    info.querySelector('button').onclick = ()=> { if(confirm('Выполнить \"Новый урожай\" и сбросить прогресс ради семян престижа?')) doPrestige(); };
+    panel.appendChild(info);
+    const exch = document.createElement('div'); exch.className='row';
+    exch.innerHTML = '<div>Обменять 10 семян → +1 к клику</div><div><button class="btn">Обменять</button></div>';
+    exch.querySelector('button').onclick = ()=> { if(S.prestigeSeeds >= 10){ S.prestigeSeeds -= 10; S.clickValue += 1; alert('Обмен успешно'); save(); render(); } else alert('Нужны 10 семян'); };
+    panel.appendChild(exch);
+  } else if(active === 'gifts'){
+    const d = document.createElement('div'); d.className='row'; d.innerHTML = '<div>Пасхалки: сапог, квас, тракторист с гармошкой — находите в событиях и магазине.</div>';
+    panel.appendChild(d);
+  }
+}
+
+/* tabs */
+tabs.forEach(t => {
+  t.addEventListener('click', () => {
+    tabs.forEach(x=>x.classList.remove('active'));
+    t.classList.add('active');
+    renderPanel();
+  });
+});
+
+/* periodic cleanup for boosters and save */
+setInterval(()=>{
+  const now = Date.now();
+  S.boosters = S.boosters.filter(b => b.expires > now);
+  render();
+  save();
+}, 1000);
+
+/* initial render */
+render();
+
+/* small helper to show floating items when state changes (like buy) */
+const origBuyUpgrade = buyUpgrade;
+function buyUpgradeWrapper(key){
+  const before = S.potatoes;
+  origBuyUpgrade(key);
+  if(S.potatoes !== before) spawnFloating('-' + Math.max(0, before - S.potatoes) + '🥔');
+}
+
+/* expose buyUpgrade via wrapper for panel buttons to show nice float */
+function attachBuyWrappers(){
+  // rebind panel after render
+  // But simpler: override buyUpgrade variable used earlier by reassigning to wrapper.
+}
+buyUpgrade = buyUpgradeWrapper;
+
+/* attach keyboard cheat for quick testing (dev) */
+window.addEventListener('keydown', (e)=>{
+  if(e.key === 'P') { S.potatoes += 1000; render(); }
+});
+
+/* end */
+</script>
+</body>
+</html>
